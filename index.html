@@ -1017,7 +1017,7 @@
             </div>
           </div>
           <div class="quote-meta-box">
-            <div class="quote-badge">PRESUPUESTOS</div>
+            <div class="quote-badge">PRESUPUESTO</div>
             <div style="font-size:0.84rem;"><strong>N°:</strong> <span id="q-numero">0001-00000002</span></div>
             <div style="font-size:0.8rem; color:var(--muted);"><strong>Moneda:</strong> ARS ($)</div>
           </div>
@@ -1226,11 +1226,29 @@
         <div class="card-title">Respaldo y Sincronización PC ↔ Celular</div>
         <button class="btn btn-outline btn-sm" onclick="closeModal('sync-modal')">Cerrar</button>
       </div>
+
+      <div style="background:#f8fafc; border:1px solid var(--border-light); border-radius:8px; padding:12px; margin-bottom:12px;">
+        <div style="font-weight:700; font-size:0.88rem; color:var(--primary); margin-bottom:6px;">Google Drive por defecto (Apps Script)</div>
+        <div class="field" style="margin-bottom:8px;">
+          <label for="drive-script-url">URL de Aplicación Web (Google Apps Script)</label>
+          <input type="url" id="drive-script-url" placeholder="https://script.google.com/macros/s/.../exec" oninput="guardarUrlDrive()" />
+        </div>
+        <label style="display:flex; align-items:center; gap:7px; font-size:0.82rem; color:var(--text); margin-bottom:10px; cursor:pointer;">
+          <input type="checkbox" id="drive-auto-pull" onchange="guardarAutoPullDrive()" />
+          Cargar automáticamente desde Drive al abrir la página
+        </label>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" style="flex:1;" onclick="guardarEnDrive()">Guardar .json en Drive</button>
+          <button class="btn btn-navy btn-sm" style="flex:1;" onclick="cargarDesdeDrive(false)">Cargar .json desde Drive</button>
+        </div>
+        <div id="drive-sync-status" style="font-size:0.78rem; color:var(--muted); margin-top:7px;">Estado Drive: no sincronizado aún en esta sesión.</div>
+      </div>
+
       <p style="font-size:0.85rem; color:var(--muted); margin-bottom:12px;">
-        Los cambios se guardan automáticamente en este navegador. Para pasar tu catálogo, historial y configuración entre PC y celular, exportá un archivo <strong>.json</strong> y abrilo en el otro dispositivo.
+        Respaldo manual en archivo <strong>.json</strong> o restauración de valores iniciales:
       </p>
       <div style="display:flex; flex-direction:column; gap:10px;">
-        <button class="btn btn-primary" onclick="exportarJSON()">Descargar Respaldo (.json)</button>
+        <button class="btn btn-outline" onclick="exportarJSON()">Descargar Respaldo (.json)</button>
         <label class="btn btn-outline" style="cursor:pointer;">
           Importar Respaldo (.json)
           <input type="file" accept=".json,application/json" onchange="importarJSON(event)" style="display:none;" />
@@ -1244,6 +1262,7 @@
 
   <script>
     const STORAGE_KEY = "presupuestos_juan_reus_v1";
+    const DEFAULT_DRIVE_SCRIPT_URL = "";
 
     const DEFAULT_DATA = {
       config: {
@@ -1251,7 +1270,9 @@
         margenPct: 20,
         redondeo: 100,
         empresaTel: "",
-        empresaEmail: ""
+        empresaEmail: "",
+        driveScriptUrl: DEFAULT_DRIVE_SCRIPT_URL,
+        driveAutoPull: true
       },
       meta: {
         cliente: "MDG",
@@ -1341,10 +1362,14 @@
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
+          const mergedConfig = { ...DEFAULT_DATA.config, ...(parsed.config || {}) };
+          if (!mergedConfig.driveScriptUrl && DEFAULT_DRIVE_SCRIPT_URL) {
+            mergedConfig.driveScriptUrl = DEFAULT_DRIVE_SCRIPT_URL;
+          }
           return {
             ...DEFAULT_DATA,
             ...parsed,
-            config: { ...DEFAULT_DATA.config, ...(parsed.config || {}) },
+            config: mergedConfig,
             meta: { ...DEFAULT_DATA.meta, ...(parsed.meta || {}) },
             condiciones: { ...DEFAULT_DATA.condiciones, ...(parsed.condiciones || {}) },
             items: Array.isArray(parsed.items) ? parsed.items : DEFAULT_DATA.items,
@@ -1360,6 +1385,139 @@
 
     function saveState() {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
+
+    function setDriveStatus(text, isError = false) {
+      const el = document.getElementById("drive-sync-status");
+      if (!el) return;
+      el.textContent = text;
+      el.style.color = isError ? "var(--danger-text)" : "var(--muted)";
+    }
+
+    function getDriveUrl() {
+      const inputEl = document.getElementById("drive-script-url");
+      const url = (inputEl ? inputEl.value : state.config.driveScriptUrl || "").trim();
+      return url || DEFAULT_DRIVE_SCRIPT_URL;
+    }
+
+    function guardarUrlDrive() {
+      state.config.driveScriptUrl = (document.getElementById("drive-script-url").value || "").trim();
+      saveState();
+    }
+
+    function guardarAutoPullDrive() {
+      state.config.driveAutoPull = Boolean(document.getElementById("drive-auto-pull").checked);
+      saveState();
+    }
+
+    function buildPortablePayload() {
+      return {
+        config: {
+          dolar: state.config.dolar,
+          margenPct: state.config.margenPct,
+          redondeo: state.config.redondeo,
+          empresaTel: state.config.empresaTel,
+          empresaEmail: state.config.empresaEmail
+        },
+        meta: JSON.parse(JSON.stringify(state.meta)),
+        condiciones: JSON.parse(JSON.stringify(state.condiciones)),
+        items: JSON.parse(JSON.stringify(state.items)),
+        catalogo: JSON.parse(JSON.stringify(state.catalogo)),
+        historial: JSON.parse(JSON.stringify(state.historial))
+      };
+    }
+
+    function applyImportedData(imported) {
+      if (!imported || typeof imported !== "object") return false;
+      const keepUrl = state.config.driveScriptUrl || DEFAULT_DRIVE_SCRIPT_URL;
+      const keepAutoPull = state.config.driveAutoPull ?? true;
+      state = {
+        ...DEFAULT_DATA,
+        ...imported,
+        config: {
+          ...DEFAULT_DATA.config,
+          ...(imported.config || {}),
+          driveScriptUrl: (imported.config && imported.config.driveScriptUrl) || keepUrl,
+          driveAutoPull: (imported.config && typeof imported.config.driveAutoPull === "boolean")
+            ? imported.config.driveAutoPull
+            : keepAutoPull
+        },
+        meta: { ...DEFAULT_DATA.meta, ...(imported.meta || {}) },
+        condiciones: { ...DEFAULT_DATA.condiciones, ...(imported.condiciones || {}) },
+        items: Array.isArray(imported.items) && imported.items.length > 0 ? imported.items : DEFAULT_DATA.items,
+        catalogo: Array.isArray(imported.catalogo) ? imported.catalogo : DEFAULT_DATA.catalogo,
+        historial: Array.isArray(imported.historial) ? imported.historial : DEFAULT_DATA.historial
+      };
+      editingHistorialIndex = null;
+      syncInputsFromState();
+      actualizarBannerEdicion();
+      renderAll();
+      return true;
+    }
+
+    async function guardarEnDrive(silent = false) {
+      const url = getDriveUrl();
+      if (!url) {
+        if (!silent) showToast("Cargá primero la URL de Google Apps Script");
+        setDriveStatus("Estado Drive: falta configurar la URL de Apps Script.", true);
+        return false;
+      }
+
+      readInputsToState();
+      saveState();
+      setDriveStatus("Estado Drive: guardando en Drive...");
+
+      try {
+        await fetch(url, {
+          method: "POST",
+          mode: "no-cors",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({ data: buildPortablePayload() })
+        });
+        const nowStr = new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        setDriveStatus(`Estado Drive: guardado enviado (${nowStr}).`);
+        if (!silent) showToast("Guardado en Google Drive");
+        return true;
+      } catch (err) {
+        console.error(err);
+        setDriveStatus("Estado Drive: error al enviar a Drive.", true);
+        if (!silent) showToast("Error al guardar en Drive");
+        return false;
+      }
+    }
+
+    async function cargarDesdeDrive(silent = false) {
+      const url = getDriveUrl();
+      if (!url) {
+        if (!silent) showToast("Cargá primero la URL de Google Apps Script");
+        setDriveStatus("Estado Drive: falta configurar la URL de Apps Script.", true);
+        return false;
+      }
+
+      setDriveStatus("Estado Drive: consultando Drive...");
+      try {
+        const sep = url.indexOf("?") === -1 ? "?" : "&";
+        const resp = await fetch(`${url}${sep}t=${Date.now()}`, { cache: "no-store" });
+        const json = await resp.json();
+        if (!json || !json.ok) {
+          throw new Error(json && json.error ? json.error : "Respuesta inválida de Drive");
+        }
+        if (!json.data) {
+          setDriveStatus("Estado Drive: archivo creado en Drive, aún sin datos guardados.");
+          if (!silent) showToast("Drive conectado (sin datos previos)");
+          return false;
+        }
+        applyImportedData(json.data);
+        const nowStr = new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        setDriveStatus(`Estado Drive: sincronizado desde Drive (${nowStr}).`);
+        if (!silent) showToast("Historial y datos cargados desde Drive");
+        return true;
+      } catch (err) {
+        console.error(err);
+        setDriveStatus("Estado Drive: no se pudo leer desde Drive.", true);
+        if (!silent) showToast("Error al cargar desde Drive");
+        return false;
+      }
     }
 
     function showToast(msg) {
@@ -1506,6 +1664,11 @@
 
       document.getElementById("empresa-tel").value = state.config.empresaTel || "";
       document.getElementById("empresa-email").value = state.config.empresaEmail || "";
+
+      const driveUrlEl = document.getElementById("drive-script-url");
+      if (driveUrlEl) driveUrlEl.value = state.config.driveScriptUrl || DEFAULT_DRIVE_SCRIPT_URL;
+      const driveAutoEl = document.getElementById("drive-auto-pull");
+      if (driveAutoEl) driveAutoEl.checked = state.config.driveAutoPull ?? true;
 
       document.getElementById("cond-pago").value = state.condiciones.pago || "";
       document.getElementById("cond-plazo").value = state.condiciones.plazo || "";
@@ -1975,6 +2138,7 @@
         renderHistorial();
         renderPresupuesto();
         saveState();
+        guardarEnDrive(true);
         showToast(`Presupuesto ${existing.numero} actualizado`);
         return;
       }
@@ -1996,6 +2160,7 @@
       renderHistorial();
       renderPresupuesto();
       saveState();
+      guardarEnDrive(true);
       showToast(`Guardado ${numero} en el historial`);
     }
 
@@ -2058,11 +2223,13 @@
       state.historial[idx].estado = estado;
       renderHistorial();
       saveState();
+      guardarEnDrive(true);
     }
 
     function cambiarObsHistorial(idx, obs) {
       state.historial[idx].obs = obs;
       saveState();
+      guardarEnDrive(true);
     }
 
     function borrarHistorial(idx) {
@@ -2077,6 +2244,7 @@
       renderHistorial();
       renderPresupuesto();
       saveState();
+      guardarEnDrive(true);
     }
 
     function nuevoPresupuesto() {
@@ -2177,7 +2345,7 @@
     }
 
     function exportarJSON() {
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify(buildPortablePayload(), null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -2194,22 +2362,9 @@
       reader.onload = (e) => {
         try {
           const imported = JSON.parse(e.target.result);
-          if (imported && typeof imported === "object") {
-            state = {
-              ...DEFAULT_DATA,
-              ...imported,
-              config: { ...DEFAULT_DATA.config, ...(imported.config || {}) },
-              meta: { ...DEFAULT_DATA.meta, ...(imported.meta || {}) },
-              condiciones: { ...DEFAULT_DATA.condiciones, ...(imported.condiciones || {}) },
-              items: Array.isArray(imported.items) ? imported.items : DEFAULT_DATA.items,
-              catalogo: Array.isArray(imported.catalogo) ? imported.catalogo : DEFAULT_DATA.catalogo,
-              historial: Array.isArray(imported.historial) ? imported.historial : DEFAULT_DATA.historial
-            };
-            editingHistorialIndex = null;
-            actualizarBannerEdicion();
-            syncInputsFromState();
-            renderAll();
+          if (applyImportedData(imported)) {
             closeModal("sync-modal");
+            guardarEnDrive(true);
             showToast("Respaldo importado con éxito");
           }
         } catch (err) {
@@ -2241,6 +2396,9 @@
     syncInputsFromState();
     actualizarBannerEdicion();
     renderAll();
+    if (getDriveUrl() && (state.config.driveAutoPull ?? true)) {
+      cargarDesdeDrive(true);
+    }
   </script>
 </body>
 </html>
